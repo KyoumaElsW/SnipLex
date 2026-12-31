@@ -1,0 +1,28 @@
+appId: com.sniplex.desktop
+productName: SnipLex
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+asar: true
+win:
+  extraResources:
+    - from: build/win-hdr-capture.exe
+      to: win-hdr-capture.exe
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  category: public.app-category.education
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  extendInfo:
+    NSScreenCaptureUsageDescription: SnipLex 需要屏幕录制权限以截取您框选或全屏的英文内容并发送给您配置的多模态模型进行翻译与核心意象解析。

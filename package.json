@@ -1,0 +1,42 @@
+{
+  "name": "sniplex",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SnipLex — Cross-platform screenshot-assisted English reading & core-image lexicon desktop app",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:smoke": "electron-vite build && node scripts/electron-smoke.mjs",
+    "build:win-hdr": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /optimize+ /unsafe /platform:x64 /r:System.Drawing.dll /out:build\\win-hdr-capture.exe native\\win\\hdr-capture.cs",
+    "package:win": "electron-vite build && npx electron-builder --win --config electron-builder.yml",
+    "package:mac": "electron-vite build && npx electron-builder --mac --config electron-builder.yml"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.3",
+    "electron-vite": "^6.0.0",
+    "jsdom": "^26.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

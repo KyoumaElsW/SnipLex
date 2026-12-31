@@ -7,13 +7,8 @@ import type {
   ExportResult,
   LexiconEntryWithContexts
 } from '@shared/types'
+import { LEXICON_CATEGORY_LABELS } from '@shared/types'
 import type { SnipLexRepository } from './sniplex-repository'
-
-const CATEGORY_LABELS: Record<string, string> = {
-  polysemy: '熟词僻义 / 多义词',
-  phrase: '短语 / 地道搭配',
-  advanced: '高阶生词'
-}
 
 function filterRecords(records: CaptureRecord[], filter?: ExportFilter): CaptureRecord[] {
   return records.filter((record) => {
@@ -55,7 +50,7 @@ export function renderExportMarkdown(
     lines.push('')
     for (const entry of lexicon) {
       const badges = [
-        CATEGORY_LABELS[entry.category] ?? entry.category,
+        LEXICON_CATEGORY_LABELS[entry.category] ?? entry.category,
         entry.isFavorited ? '★ 收藏' : null,
         entry.isIgnored ? '✓ 已掌握' : null,
         `遇到 ${entry.encounterCount} 次`
@@ -119,16 +114,14 @@ export function exportSnipLexData(
   const includeHistory = filter?.includeHistory ?? true
   const includeLexicon = filter?.includeLexicon ?? true
 
-  const rawRecords = includeHistory ? repository.queryHistory({ limit: 10_000 }) : []
+  const rawRecords = includeHistory
+    ? repository.queryHistory({ limit: 10_000, includeImageDataUrl: false })
+    : []
   const rawLexicon = includeLexicon
     ? repository.queryLexicon({ includeIgnored: true, limit: 10_000 })
     : []
 
-  const records = filterRecords(rawRecords, filter).map((r) => ({
-    ...r,
-    // Omit bulky base64 dataUrl from export payload; keep imageRelPath reference
-    imageDataUrl: undefined
-  }))
+  const records = filterRecords(rawRecords, filter)
   const lexicon = filterLexicon(rawLexicon, filter)
 
   const ext = format === 'markdown' ? 'md' : 'json'

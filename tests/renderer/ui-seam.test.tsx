@@ -53,6 +53,9 @@ describe('Testing Seam #2: Renderer UI via window.sniplex bridge', () => {
 
     expect(screen.getByText('这是一个流式译文示例。')).toBeInTheDocument()
 
+    await user.click(screen.getByRole('button', { name: '取消置顶' }))
+    expect(fakeApi.floatingPinned).toBe(false)
+
     await user.click(screen.getByRole('button', { name: '图钉置顶' }))
     expect(fakeApi.floatingPinned).toBe(true)
 

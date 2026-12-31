@@ -36,34 +36,41 @@ export class DataDirManager {
 
     // Flush WAL and release file locks before copying
     this.repository.checkpointAndClose()
-    mkdirSync(nextDir, { recursive: true })
+    try {
+      mkdirSync(nextDir, { recursive: true })
 
-    if (migrate) {
-      const prevDb = join(prevDir, 'sniplex.db')
-      const nextDb = join(nextDir, 'sniplex.db')
+      if (migrate) {
+        const prevDb = join(prevDir, 'sniplex.db')
+        const nextDb = join(nextDir, 'sniplex.db')
 
-      // Remove any stale WAL/SHM files at destination so copied DB opens cleanly
-      for (const suffix of ['-wal', '-shm']) {
-        const staleFile = `${nextDb}${suffix}`
-        if (existsSync(staleFile)) {
-          rmSync(staleFile, { force: true })
+        // Remove any stale WAL/SHM files at destination so copied DB opens cleanly
+        for (const suffix of ['-wal', '-shm']) {
+          const staleFile = `${nextDb}${suffix}`
+          if (existsSync(staleFile)) {
+            rmSync(staleFile, { force: true })
+          }
+        }
+
+        if (existsSync(prevDb)) {
+          cpSync(prevDb, nextDb, { force: true })
+        }
+
+        const prevImagesDir = join(prevDir, 'images')
+        const nextImagesDir = join(nextDir, 'images')
+        if (existsSync(prevImagesDir)) {
+          cpSync(prevImagesDir, nextImagesDir, { recursive: true, force: true })
         }
       }
 
-      if (existsSync(prevDb)) {
-        cpSync(prevDb, nextDb, { force: true })
-      }
-
-      const prevImagesDir = join(prevDir, 'images')
-      const nextImagesDir = join(nextDir, 'images')
-      if (existsSync(prevImagesDir)) {
-        cpSync(prevImagesDir, nextImagesDir, { recursive: true, force: true })
-      }
+      const nextRepo = new SnipLexRepository(nextDir)
+      this.bootstrapStore.write({ dataDir: nextDir })
+      this.repository = nextRepo
+      return { dataDir: nextDir }
+    } catch (error) {
+      // Roll back to original repository so the app never gets stuck with a closed DB
+      this.repository = new SnipLexRepository(prevDir)
+      throw error
     }
-
-    this.bootstrapStore.write({ dataDir: nextDir })
-    this.repository = new SnipLexRepository(nextDir)
-    return { dataDir: nextDir }
   }
 
   close(): void {

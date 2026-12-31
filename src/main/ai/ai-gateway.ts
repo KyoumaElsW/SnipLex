@@ -349,10 +349,18 @@ export class AiProviderGateway {
         timeoutMs: 15_000
       })
       const latencyMs = Date.now() - startedAt
+      if (!text.trim()) {
+        return {
+          ok: false,
+          latencyMs,
+          message: '服务返回了空响应或非有效模型流，请检查 Base URL、接口协议与代理配置。',
+          errorCode: 'NETWORK_ERROR'
+        }
+      }
       return {
         ok: true,
         latencyMs,
-        message: text.trim() ? `连接成功（${latencyMs}ms）` : `连接成功（${latencyMs}ms）`
+        message: `连接成功（${latencyMs}ms）`
       }
     } catch (error) {
       const info = mapTransportExceptionToError(error)

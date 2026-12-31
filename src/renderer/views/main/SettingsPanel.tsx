@@ -2,24 +2,27 @@ import { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   Download,
+  FolderOpen,
   FolderSync,
   KeyRound,
   Loader2,
+  Pencil,
   Plus,
-  ShieldAlert,
+  Save,
   Trash2,
   Wifi
 } from 'lucide-react'
 import type {
+  AiModelPreset,
   AiModelPresetInput,
   AiProviderProtocol,
   AppSettings,
   ConnectionTestResult,
   ProxyMode,
-  ScreenPermissionStatus,
   ThemeMode,
   TtsAccent
 } from '@shared/types'
+import { DEFAULT_SHORTCUTS } from '@shared/types'
 import { getSnipLexApi } from '@renderer/api/sniplex-client'
 
 export interface SettingsPanelProps {
@@ -46,8 +49,7 @@ const PROTOCOL_DEFAULTS: Record<AiProviderProtocol, { label: string; baseUrl: st
 }
 
 export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProps) {
-  const [screenPermission, setScreenPermission] = useState<ScreenPermissionStatus>('granted')
-
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null)
   const [newProtocol, setNewProtocol] = useState<AiProviderProtocol>('gemini')
   const [newName, setNewName] = useState('Gemini 2.5 Flash')
   const [newBaseUrl, setNewBaseUrl] = useState(PROTOCOL_DEFAULTS.gemini.baseUrl)
@@ -60,13 +62,17 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
   const [fullscreenKey, setFullscreenKey] = useState(settings.shortcuts.fullscreen)
   const [regionKey, setRegionKey] = useState(settings.shortcuts.region)
   const [toggleFloatingKey, setToggleFloatingKey] = useState(
-    settings.shortcuts.toggleFloating ?? 'Alt+3'
+    settings.shortcuts.toggleFloating ?? DEFAULT_SHORTCUTS.toggleFloating ?? 'Alt+3'
   )
 
   const [targetDataDir, setTargetDataDir] = useState(settings.dataDir)
   const [migrateData, setMigrateData] = useState(true)
 
   const [exportOnlyFav, setExportOnlyFav] = useState(false)
+  const [exportIncludeHistory, setExportIncludeHistory] = useState(true)
+  const [exportIncludeLexicon, setExportIncludeLexicon] = useState(true)
+  const [exportFromDate, setExportFromDate] = useState('')
+  const [exportToDate, setExportToDate] = useState('')
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [testingPresetId, setTestingPresetId] = useState<string | null>(null)
   const [connectionResult, setConnectionResult] = useState<ConnectionTestResult | null>(null)
@@ -76,22 +82,37 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
     setProxyUrl(settings.proxy.url ?? '')
     setFullscreenKey(settings.shortcuts.fullscreen)
     setRegionKey(settings.shortcuts.region)
-    setToggleFloatingKey(settings.shortcuts.toggleFloating ?? 'Alt+3')
+    setToggleFloatingKey(
+      settings.shortcuts.toggleFloating ?? DEFAULT_SHORTCUTS.toggleFloating ?? 'Alt+3'
+    )
     setTargetDataDir(settings.dataDir)
   }, [settings])
 
-  useEffect(() => {
-    void getSnipLexApi()
-      .getScreenPermissionStatus()
-      .then((status) => setScreenPermission(status))
-      .catch(() => {})
-  }, [])
+  const resetPresetForm = () => {
+    setEditingPresetId(null)
+    setNewProtocol('gemini')
+    setNewName('Gemini 2.5 Flash')
+    setNewBaseUrl(PROTOCOL_DEFAULTS.gemini.baseUrl)
+    setNewModel(PROTOCOL_DEFAULTS.gemini.model)
+    setNewApiKey('')
+  }
+
+  const handleStartEditPreset = (preset: AiModelPreset) => {
+    setEditingPresetId(preset.id)
+    setNewProtocol(preset.protocol)
+    setNewName(preset.name)
+    setNewBaseUrl(preset.baseUrl)
+    setNewModel(preset.model)
+    setNewApiKey('')
+  }
 
   const handleProtocolChange = (protocol: AiProviderProtocol) => {
     setNewProtocol(protocol)
-    setNewBaseUrl(PROTOCOL_DEFAULTS[protocol].baseUrl)
-    setNewModel(PROTOCOL_DEFAULTS[protocol].model)
-    setNewName(`${PROTOCOL_DEFAULTS[protocol].label} 预设`)
+    if (!editingPresetId) {
+      setNewBaseUrl(PROTOCOL_DEFAULTS[protocol].baseUrl)
+      setNewModel(PROTOCOL_DEFAULTS[protocol].model)
+      setNewName(`${PROTOCOL_DEFAULTS[protocol].label} 预设`)
+    }
   }
 
   const handleAddPreset = async (event: React.FormEvent) => {
@@ -106,26 +127,51 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
       model: p.model
     }))
 
-    const createdId = `preset-${Date.now()}`
-    const nextPresets: AiModelPresetInput[] = [
-      ...existingInputs,
-      {
-        id: createdId,
-        name: newName.trim(),
-        protocol: newProtocol,
-        baseUrl: newBaseUrl.trim(),
-        model: newModel.trim(),
-        apiKey: newApiKey.trim() || undefined
-      }
-    ]
+    let nextPresets: AiModelPresetInput[]
+    let nextActiveId = settings.activePresetId
+
+    if (editingPresetId) {
+      nextPresets = existingInputs.map((p) =>
+        p.id === editingPresetId
+          ? {
+              id: editingPresetId,
+              name: newName.trim(),
+              protocol: newProtocol,
+              baseUrl: newBaseUrl.trim(),
+              model: newModel.trim(),
+              apiKey: newApiKey.trim() || undefined
+            }
+          : p
+      )
+    } else {
+      const createdId = `preset-${Date.now()}`
+      nextPresets = [
+        ...existingInputs,
+        {
+          id: createdId,
+          name: newName.trim(),
+          protocol: newProtocol,
+          baseUrl: newBaseUrl.trim(),
+          model: newModel.trim(),
+          apiKey: newApiKey.trim() || undefined
+        }
+      ]
+      nextActiveId = settings.activePresetId ?? createdId
+    }
 
     const updated = await getSnipLexApi().updateSettings({
       presets: nextPresets,
-      activePresetId: settings.activePresetId ?? createdId
+      activePresetId: nextActiveId
     })
     onSettingsChanged(updated)
-    setNewApiKey('')
-    setStatusMessage(`已添加并加密保存模型预设「${newName.trim()}」`)
+    const savedName = newName.trim()
+    if (editingPresetId) {
+      resetPresetForm()
+      setStatusMessage(`已更新模型预设「${savedName}」`)
+    } else {
+      setNewApiKey('')
+      setStatusMessage(`已添加并加密保存模型预设「${savedName}」`)
+    }
   }
 
   const handleActivatePreset = async (presetId: string) => {
@@ -191,6 +237,13 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
     )
   }
 
+  const handlePickDataDir = async () => {
+    const picked = await getSnipLexApi().pickDataDirectory?.()
+    if (picked) {
+      setTargetDataDir(picked)
+    }
+  }
+
   const handleSwitchDataDir = async () => {
     if (!targetDataDir.trim()) return
     const result = await getSnipLexApi().switchDataDirectory(targetDataDir.trim(), migrateData)
@@ -201,7 +254,11 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
 
   const handleExport = async (format: 'markdown' | 'json') => {
     const result = await getSnipLexApi().exportData(format, {
-      onlyFavorited: exportOnlyFav
+      onlyFavorited: exportOnlyFav,
+      includeHistory: exportIncludeHistory,
+      includeLexicon: exportIncludeLexicon,
+      fromDate: exportFromDate ? `${exportFromDate}T00:00:00.000Z` : undefined,
+      toDate: exportToDate ? `${exportToDate}T23:59:59.999Z` : undefined
     })
     setStatusMessage(
       `已导出 ${format.toUpperCase()}（${result.recordCount} 条记录 / ${result.lexiconCount} 个词条）：${result.filePath}`
@@ -236,6 +293,12 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
   const inputClass =
     'mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
 
+  const shortcutConflicts = [
+    settings.shortcutStatus?.fullscreen,
+    settings.shortcutStatus?.region,
+    settings.shortcutStatus?.toggleFloating
+  ].filter((item): item is NonNullable<typeof item> => Boolean(item && !item.registered))
+
   return (
     <section aria-label="设置" className="max-w-3xl space-y-6 pb-8">
       <div>
@@ -252,28 +315,6 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
         >
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{statusMessage}</span>
-        </div>
-      )}
-
-      {/* macOS Screen Recording Permission Guide */}
-      {screenPermission !== 'granted' && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div className="flex-1">
-              <div className="font-semibold">需要授予屏幕录制权限（macOS）</div>
-              <p className="mt-1 leading-relaxed text-amber-800 dark:text-amber-300">
-                SnipLex 需要系统「屏幕录制」权限才能截取屏幕并发送给多模态模型解析。授权后如未立即生效，请重启应用。
-              </p>
-              <button
-                type="button"
-                onClick={() => void getSnipLexApi().openScreenPermissionSettings()}
-                className="mt-2 rounded-md bg-amber-600 px-3 py-1.5 font-medium text-white hover:bg-amber-700"
-              >
-                前往系统设置授权
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -437,6 +478,15 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
                     </button>
                     <button
                       type="button"
+                      aria-label={`编辑预设 ${preset.name}`}
+                      title="编辑预设"
+                      onClick={() => handleStartEditPreset(preset)}
+                      className="rounded-md p-1 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600 dark:text-slate-500 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-400"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       aria-label={`删除预设 ${preset.name}`}
                       onClick={() => void handleDeletePreset(preset.id)}
                       className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
@@ -548,19 +598,39 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
               type="password"
               value={newApiKey}
               onChange={(e) => setNewApiKey(e.target.value)}
-              placeholder="输入 API Key…"
+              placeholder={
+                editingPresetId ? '留空则保留当前已加密保存的 Key' : '输入 API Key…'
+              }
               className={inputClass}
             />
           </div>
 
-          <div className="sm:col-span-2">
+          <div className="flex items-center gap-2 sm:col-span-2">
             <button
               type="submit"
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700"
             >
-              <Plus className="h-3.5 w-3.5" />
-              保存并添加预设
+              {editingPresetId ? (
+                <>
+                  <Save className="h-3.5 w-3.5" />
+                  保存预设修改
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  保存并添加预设
+                </>
+              )}
             </button>
+            {editingPresetId && (
+              <button
+                type="button"
+                onClick={resetPresetForm}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                取消编辑
+              </button>
+            )}
           </div>
         </form>
       </div>
@@ -689,6 +759,22 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
           </div>
         </div>
 
+        {shortcutConflicts.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
+          >
+            <div className="font-semibold">检测到全局快捷键冲突：</div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {shortcutConflicts.map((item) => (
+                <li key={item.accelerator}>
+                  {item.conflictReason ?? `快捷键 ${item.accelerator} 注册失败`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => void handleSaveShortcuts()}
@@ -710,13 +796,23 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
           <p className="text-xs text-slate-500 dark:text-slate-400">
             可将目录指向 iCloud / OneDrive / Dropbox 实现 Windows 与 macOS 双端共享。注意避免两台设备同一时刻并发写入同一 SQLite 数据库。
           </p>
-          <input
-            type="text"
-            aria-label="数据存储目录"
-            value={targetDataDir}
-            onChange={(e) => setTargetDataDir(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              aria-label="数据存储目录"
+              value={targetDataDir}
+              onChange={(e) => setTargetDataDir(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={() => void handlePickDataDir()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              选择文件夹
+            </button>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <input
@@ -736,19 +832,71 @@ export function SettingsPanel({ settings, onSettingsChanged }: SettingsPanelProp
           </div>
         </div>
 
-        <div className="space-y-2.5 border-t border-slate-100 pt-4 dark:border-slate-800">
+        <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Download className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">数据导出</h3>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={exportOnlyFav}
-              onChange={(e) => setExportOnlyFav(e.target.checked)}
-            />
-            仅导出已收藏词条及相关记录
-          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="export-from-date"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                开始日期（可选）
+              </label>
+              <input
+                id="export-from-date"
+                aria-label="导出开始日期"
+                type="date"
+                value={exportFromDate}
+                onChange={(e) => setExportFromDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="export-to-date"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                结束日期（可选）
+              </label>
+              <input
+                id="export-to-date"
+                aria-label="导出结束日期"
+                type="date"
+                value={exportToDate}
+                onChange={(e) => setExportToDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={exportIncludeHistory}
+                onChange={(e) => setExportIncludeHistory(e.target.checked)}
+              />
+              包含截图历史
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={exportIncludeLexicon}
+                onChange={(e) => setExportIncludeLexicon(e.target.checked)}
+              />
+              包含个人词条库
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={exportOnlyFav}
+                onChange={(e) => setExportOnlyFav(e.target.checked)}
+              />
+              仅导出已收藏词条及相关记录
+            </label>
+          </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"

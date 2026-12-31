@@ -26,6 +26,7 @@ const sniplexApi: SnipLexApi = {
   testConnection: (presetId) => ipcRenderer.invoke(IPC_CHANNELS.TEST_CONNECTION, presetId),
   switchDataDirectory: (targetPath, migrate) =>
     ipcRenderer.invoke(IPC_CHANNELS.SWITCH_DATA_DIRECTORY, targetPath, migrate),
+  pickDataDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_DATA_DIRECTORY),
   getScreenPermissionStatus: () => ipcRenderer.invoke(IPC_CHANNELS.GET_SCREEN_PERMISSION),
   openScreenPermissionSettings: () =>
     ipcRenderer.invoke(IPC_CHANNELS.OPEN_SCREEN_PERMISSION_SETTINGS),

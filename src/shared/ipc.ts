@@ -10,6 +10,7 @@ import type {
   LexiconEntry,
   LexiconEntryWithContexts,
   LexiconQuery,
+  MainTab,
   OverlaySessionPayload,
   RegionSelection,
   ResolvedLexiconCard,
@@ -39,6 +40,7 @@ export const IPC_CHANNELS = {
   UPDATE_SETTINGS: 'sniplex:update-settings',
   TEST_CONNECTION: 'sniplex:test-connection',
   SWITCH_DATA_DIRECTORY: 'sniplex:switch-data-directory',
+  PICK_DATA_DIRECTORY: 'sniplex:pick-data-directory',
   GET_SCREEN_PERMISSION: 'sniplex:get-screen-permission',
   OPEN_SCREEN_PERMISSION_SETTINGS: 'sniplex:open-screen-permission-settings',
 
@@ -83,13 +85,14 @@ export interface SnipLexApi {
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   testConnection(presetId?: string): Promise<ConnectionTestResult>
   switchDataDirectory(targetPath: string, migrate: boolean): Promise<{ dataDir: string }>
+  pickDataDirectory(): Promise<string | null>
   getScreenPermissionStatus(): Promise<ScreenPermissionStatus>
   openScreenPermissionSettings(): Promise<void>
 
   // Window controls
   setFloatingPinned(pinned: boolean): Promise<void>
   closeFloatingWindow(): Promise<void>
-  openMainWindow(initialTab?: 'history' | 'lexicon' | 'settings'): Promise<void>
+  openMainWindow(initialTab?: MainTab): Promise<void>
 
   // Event subscriptions (return unsubscribe function)
   onStreamEvent(listener: (event: SnipStreamEvent) => void): () => void

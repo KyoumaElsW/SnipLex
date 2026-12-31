@@ -40,6 +40,12 @@ export interface CapturedImage {
 
 export type LexiconCategory = 'polysemy' | 'phrase' | 'advanced'
 
+export const LEXICON_CATEGORY_LABELS: Record<LexiconCategory, string> = {
+  polysemy: '熟词僻义 / 多义词',
+  phrase: '短语 / 地道搭配',
+  advanced: '高阶生词'
+}
+
 export interface MeaningBranch {
   meaning: string
   bridgeFromImage: string
@@ -134,6 +140,20 @@ export interface ShortcutConfig {
   toggleFloating?: string
 }
 
+export interface ShortcutRegistrationResult {
+  accelerator: string
+  registered: boolean
+  conflictReason?: string
+}
+
+export interface ShortcutBindingStatus {
+  fullscreen: ShortcutRegistrationResult
+  region: ShortcutRegistrationResult
+  toggleFloating?: ShortcutRegistrationResult
+}
+
+export type MainTab = 'history' | 'lexicon' | 'settings'
+
 export type TtsAccent = 'en-US' | 'en-GB'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
@@ -148,6 +168,7 @@ export interface AppSettings {
   activePresetId: string | null
   proxy: ProxyConfig
   shortcuts: ShortcutConfig
+  shortcutStatus?: ShortcutBindingStatus
   dataDir: string
   launchAtStartup: boolean
   ttsAccent: TtsAccent

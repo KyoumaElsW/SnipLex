@@ -38,10 +38,12 @@ export class FakeSnipLexApi implements SnipLexApi {
   lexicon: LexiconEntryWithContexts[] = []
   screenPermission: ScreenPermissionStatus = 'granted'
 
-  floatingPinned = false
+  floatingPinned = true
   floatingClosedCount = 0
   regionCancelledCount = 0
   fullscreenTriggerCount = 0
+  openPermissionSettingsCount = 0
+  pickedDirectoryPath: string | null = null
   submittedRegions: RegionSelection[] = []
   openedMainTabs: Array<'history' | 'lexicon' | 'settings' | undefined> = []
 
@@ -267,12 +269,16 @@ export class FakeSnipLexApi implements SnipLexApi {
     return { dataDir: targetPath }
   }
 
+  async pickDataDirectory(): Promise<string | null> {
+    return this.pickedDirectoryPath
+  }
+
   async getScreenPermissionStatus(): Promise<ScreenPermissionStatus> {
     return this.screenPermission
   }
 
   async openScreenPermissionSettings(): Promise<void> {
-    // no-op
+    this.openPermissionSettingsCount += 1
   }
 
   async setFloatingPinned(pinned: boolean): Promise<void> {

@@ -1,13 +1,22 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Camera, Clock, Crop, Monitor, Moon, Settings, Sun } from 'lucide-react'
-import type { AppSettings, ThemeMode } from '@shared/types'
+import {
+  BookOpen,
+  Camera,
+  Clock,
+  Crop,
+  Monitor,
+  Moon,
+  Settings,
+  ShieldAlert,
+  Sun
+} from 'lucide-react'
+import type { AppSettings, MainTab, ScreenPermissionStatus, ThemeMode } from '@shared/types'
+import { DEFAULT_SHORTCUTS } from '@shared/types'
 import { getSnipLexApi } from '@renderer/api/sniplex-client'
 import { readCachedTheme, useThemeSync, writeCachedTheme } from '@renderer/utils/theme'
 import { HistoryPanel } from './HistoryPanel'
 import { LexiconPanel } from './LexiconPanel'
 import { SettingsPanel } from './SettingsPanel'
-
-type MainTab = 'history' | 'lexicon' | 'settings'
 
 export interface MainViewProps {
   initialTab?: MainTab
@@ -16,6 +25,7 @@ export interface MainViewProps {
 export function MainView({ initialTab = 'history' }: MainViewProps) {
   const [activeTab, setActiveTab] = useState<MainTab>(initialTab)
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [screenPermission, setScreenPermission] = useState<ScreenPermissionStatus>('granted')
   const [theme, setTheme] = useState<ThemeMode>(() => readCachedTheme())
 
   useThemeSync(theme)
@@ -30,6 +40,12 @@ export function MainView({ initialTab = 'history' }: MainViewProps) {
         writeCachedTheme(loaded.theme)
       }
     })
+    void api
+      .getScreenPermissionStatus()
+      .then((status) => {
+        if (active) setScreenPermission(status)
+      })
+      .catch(() => {})
 
     const unsub = api.onSettingsUpdated?.((updated) => {
       if (active) {
@@ -174,13 +190,33 @@ export function MainView({ initialTab = 'history' }: MainViewProps) {
           {settings && (
             <p className="pt-1 text-center text-[11px] text-slate-400 dark:text-slate-500">
               全屏 {settings.shortcuts.fullscreen} · 区域 {settings.shortcuts.region} · 复原{' '}
-              {settings.shortcuts.toggleFloating ?? 'Alt+3'}
+              {settings.shortcuts.toggleFloating ?? DEFAULT_SHORTCUTS.toggleFloating}
             </p>
           )}
         </div>
       </aside>
 
       <main className="flex-1 overflow-y-auto p-6">
+        {screenPermission !== 'granted' && (
+          <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="flex-1">
+                <div className="font-semibold">需要授予屏幕录制权限（macOS）</div>
+                <p className="mt-1 leading-relaxed text-amber-800 dark:text-amber-300">
+                  SnipLex 需要系统「屏幕录制」权限才能截取屏幕并发送给多模态模型解析。授权后如未立即生效，请重启应用。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void getSnipLexApi().openScreenPermissionSettings()}
+                  className="mt-2 rounded-md bg-amber-600 px-3 py-1.5 font-medium text-white hover:bg-amber-700"
+                >
+                  前往系统设置授权
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {activeTab === 'history' && <HistoryPanel ttsAccent={ttsAccent} />}
         {activeTab === 'lexicon' && <LexiconPanel ttsAccent={ttsAccent} />}
         {activeTab === 'settings' && settings && (

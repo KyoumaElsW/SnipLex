@@ -44,7 +44,7 @@ async function bootstrap(): Promise<void> {
   const triggerFullscreen = async () => {
     windows.closeFloatingWindow()
     const display = await platform.getDisplayAtCursor()
-    await orchestrator.triggerFullscreenCapture({
+    return orchestrator.triggerFullscreenCapture({
       onImageCaptured: () => {
         windows.openFloatingWindow({ display, mode: 'fullscreen' })
       }
@@ -53,8 +53,14 @@ async function bootstrap(): Promise<void> {
 
   const startRegion = async () => {
     windows.closeFloatingWindow()
-    const payload = await orchestrator.prepareRegionCapture()
-    windows.openOverlayWindow(payload)
+    const display = await platform.getDisplayAtCursor()
+    try {
+      const payload = await orchestrator.prepareRegionCapture()
+      windows.openOverlayWindow(payload)
+    } catch {
+      // Permission error was already emitted on stream; open floating card so user sees it
+      windows.openFloatingWindow({ display, mode: 'region' })
+    }
   }
 
   const toggleFloating = async () => {
@@ -89,9 +95,13 @@ async function bootstrap(): Promise<void> {
 
   cleanupIpc = registerIpcHandlers(orchestrator, windows, platform, {
     onShortcutsUpdated: async (nextShortcuts) => {
-      await shortcuts.apply(nextShortcuts)
+      const status = await shortcuts.apply(nextShortcuts)
       tray.updateMenu(nextShortcuts)
-    }
+      return status
+    },
+    getShortcutStatus: () => shortcuts.getStatus(),
+    onTriggerFullscreen: triggerFullscreen,
+    onStartRegion: startRegion
   })
 
   const settings = await orchestrator.getSettings()

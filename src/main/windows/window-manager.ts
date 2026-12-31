@@ -7,6 +7,7 @@ import type {
   CaptureMode,
   DisplayInfo,
   FloatingWindowSize,
+  MainTab,
   OverlaySessionPayload,
   Point,
   Rect,
@@ -40,7 +41,7 @@ export class WindowManager {
   private floatingLoaded = false
   private overlayWindow: BrowserWindow | null = null
   private overlayLoaded = false
-  private floatingPinned = false
+  private floatingPinned = true
   private floatingAutoHideOnBlur = false
   private floatingSize: FloatingWindowSize = { ...DEFAULT_FLOATING_SIZE }
   private floatingPosition: Point | null = null
@@ -152,7 +153,7 @@ export class WindowManager {
     this.ensureOverlayWindow()
   }
 
-  openMainWindow(initialTab?: 'history' | 'lexicon' | 'settings'): BrowserWindow {
+  openMainWindow(initialTab?: MainTab): BrowserWindow {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       if (initialTab) {
         void this.mainWindow.loadURL(getRendererUrl('main', { tab: initialTab }))

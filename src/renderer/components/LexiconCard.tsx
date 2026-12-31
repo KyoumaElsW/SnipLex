@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CheckCircle2, Eye, Loader2, Sparkles, Star, Volume2 } from 'lucide-react'
 import type { LexiconCategory, LexiconEntry, ResolvedLexiconCard, TtsAccent } from '@shared/types'
+import { LEXICON_CATEGORY_LABELS } from '@shared/types'
+import { sanitizeSvgSafe } from '@shared/svg-sanitizer'
 import { speakEnglish } from '@renderer/utils/speech'
 
 export interface LexiconCardProps {
@@ -18,21 +20,21 @@ const CATEGORY_META: Record<
   { label: string; imageTitle: string; badgeClass: string; borderClass: string }
 > = {
   polysemy: {
-    label: '熟词僻义 / 多义词',
+    label: LEXICON_CATEGORY_LABELS.polysemy,
     imageTitle: '一秒脑海画面',
     badgeClass:
       'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/35',
     borderClass: 'border-l-amber-400 dark:border-l-amber-400'
   },
   phrase: {
-    label: '短语 / 地道搭配',
+    label: LEXICON_CATEGORY_LABELS.phrase,
     imageTitle: '字面画面 → 整体引申',
     badgeClass:
       'bg-indigo-100 text-indigo-800 border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-300 dark:border-indigo-500/35',
     borderClass: 'border-l-indigo-400 dark:border-l-indigo-400'
   },
   advanced: {
-    label: '高阶生词',
+    label: LEXICON_CATEGORY_LABELS.advanced,
     imageTitle: '一秒脑海画面',
     badgeClass:
       'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/35',
@@ -53,6 +55,7 @@ export function LexiconCard({
   const meta = CATEGORY_META[entry.category]
   const [svgLoading, setSvgLoading] = useState(false)
   const [svgError, setSvgError] = useState<string | null>(null)
+  const safeSvgDiagram = useMemo(() => sanitizeSvgSafe(entry.svgDiagram), [entry.svgDiagram])
 
   const handleGenerateSvg = async () => {
     setSvgLoading(true)
@@ -183,7 +186,7 @@ export function LexiconCard({
           </div>
           <ul className="relative ml-2.5 space-y-1.5 border-l-2 border-indigo-200 pl-3.5 dark:border-indigo-800/80">
             {entry.meaningBranches.map((branch, idx) => {
-              const isActive = idx === card.matchedBranchIndex || branch.isCurrent
+              const isActive = idx === card.matchedBranchIndex
               return (
                 <li
                   key={`${entry.id}-branch-${idx}`}
@@ -239,13 +242,13 @@ export function LexiconCard({
 
       {/* Optional On-demand SVG Origin-to-Branches Diagram */}
       <div className={`${compact ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-slate-100 dark:border-slate-800`}>
-        {entry.svgDiagram ? (
+        {safeSvgDiagram ? (
           <div
             data-testid={`svg-diagram-${entry.normalizedKey}`}
             className={`overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-700 dark:bg-slate-100 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:w-full ${
               compact ? '[&_svg]:max-h-56' : '[&_svg]:max-h-64'
             }`}
-            dangerouslySetInnerHTML={{ __html: entry.svgDiagram }}
+            dangerouslySetInnerHTML={{ __html: safeSvgDiagram }}
           />
         ) : (
           <div className="flex items-center justify-between gap-2">

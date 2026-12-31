@@ -1,15 +1,12 @@
-import type { ShortcutConfig } from '@shared/types'
-import { DEFAULT_SHORTCUTS } from '@shared/types'
 import type {
-  DesktopPlatformPort,
+  ShortcutBindingStatus,
+  ShortcutConfig,
   ShortcutRegistrationResult
-} from '@main/ports/desktop-platform'
+} from '@shared/types'
+import { DEFAULT_SHORTCUTS } from '@shared/types'
+import type { DesktopPlatformPort } from '@main/ports/desktop-platform'
 
-export interface ShortcutBindingStatus {
-  fullscreen: ShortcutRegistrationResult
-  region: ShortcutRegistrationResult
-  toggleFloating?: ShortcutRegistrationResult
-}
+export type { ShortcutBindingStatus }
 
 export class GlobalShortcutCoordinator {
   private readonly platform: DesktopPlatformPort
@@ -17,6 +14,7 @@ export class GlobalShortcutCoordinator {
   private readonly onRegion: () => void
   private readonly onToggleFloating?: () => void
   private activeConfig: ShortcutConfig | null = null
+  private lastStatus: ShortcutBindingStatus | null = null
 
   constructor(options: {
     platform: DesktopPlatformPort
@@ -73,11 +71,17 @@ export class GlobalShortcutCoordinator {
     }
 
     this.activeConfig = { ...config, toggleFloating: toggleAcc }
-    return { fullscreen, region, toggleFloating }
+    this.lastStatus = { fullscreen, region, toggleFloating }
+    return this.lastStatus
+  }
+
+  getStatus(): ShortcutBindingStatus | undefined {
+    return this.lastStatus ? structuredClone(this.lastStatus) : undefined
   }
 
   async dispose(): Promise<void> {
     await this.platform.unregisterAllShortcuts()
     this.activeConfig = null
+    this.lastStatus = null
   }
 }

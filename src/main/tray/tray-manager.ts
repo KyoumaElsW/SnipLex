@@ -1,11 +1,12 @@
 import { app, Menu, nativeImage, Tray } from 'electron'
-import type { ShortcutConfig } from '@shared/types'
+import type { MainTab, ShortcutConfig } from '@shared/types'
+import { DEFAULT_SHORTCUTS } from '@shared/types'
 
 export interface TrayCallbacks {
   onTriggerFullscreen(): void
   onStartRegion(): void
   onToggleFloating(): void
-  onOpenMainTab(tab: 'history' | 'lexicon' | 'settings'): void
+  onOpenMainTab(tab: MainTab): void
   onQuit(): void
 }
 
@@ -57,7 +58,7 @@ export class TrayManager {
         click: () => this.callbacks.onStartRegion()
       },
       {
-        label: `复原 / 隐藏悬浮卡 (${shortcuts.toggleFloating ?? 'Alt+3'})`,
+        label: `复原 / 隐藏悬浮卡 (${shortcuts.toggleFloating ?? DEFAULT_SHORTCUTS.toggleFloating})`,
         click: () => this.callbacks.onToggleFloating()
       },
       { type: 'separator' },

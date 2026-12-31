@@ -42,7 +42,7 @@ const CHIP_SHORT_LABEL: Record<LexiconCategory, string> = {
 }
 
 export function FloatingView() {
-  const [pinned, setPinned] = useState(false)
+  const [pinned, setPinned] = useState(true)
   const [recordId, setRecordId] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [translation, setTranslation] = useState('')
@@ -367,7 +367,16 @@ export function FloatingView() {
                       重试
                     </button>
                   )}
-                  {errorInfo.openSettingsRecommended && (
+                  {errorInfo.code === 'PERMISSION_DENIED' && (
+                    <button
+                      type="button"
+                      onClick={() => void getSnipLexApi().openScreenPermissionSettings()}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-700"
+                    >
+                      前往系统设置授权
+                    </button>
+                  )}
+                  {errorInfo.openSettingsRecommended && errorInfo.code !== 'PERMISSION_DENIED' && (
                     <button
                       type="button"
                       onClick={() => void getSnipLexApi().openMainWindow('settings')}

@@ -178,4 +178,82 @@ describe('Phase 5 UI: Main Window (History, Personal Lexicon, Settings)', () => 
     await user.click(screen.getByRole('button', { name: '导出为 JSON' }))
     expect(fakeApi.exportCalls.map((c) => c.format)).toEqual(['markdown', 'json'])
   })
+
+  it('shows macOS screen permission banner on initial history tab and surfaces shortcut conflicts in settings', async () => {
+    fakeApi.screenPermission = 'not-determined'
+    fakeApi.settings.shortcutStatus = {
+      fullscreen: {
+        accelerator: 'Alt+1',
+        registered: false,
+        conflictReason: '快捷键 Alt+1 已被其他应用占用'
+      },
+      region: {
+        accelerator: 'Alt+2',
+        registered: true
+      }
+    }
+
+    const user = userEvent.setup()
+    render(<App role="main" initialTab="history" />)
+
+    // Permission banner visible right away on history tab
+    expect(await screen.findByText(/需要授予屏幕录制权限/)).toBeInTheDocument()
+
+    // Switch to settings tab -> shortcut conflict warning is surfaced
+    await user.click(screen.getByRole('button', { name: '设置' }))
+    expect(await screen.findByText(/快捷键 Alt\+1 已被其他应用占用/)).toBeInTheDocument()
+  })
+
+  it('supports editing an existing preset in place, picking a data folder, and exporting with date-range and scope filters', async () => {
+    fakeApi.settings.presets = [
+      {
+        id: 'preset-ds',
+        name: 'DeepSeek Flash',
+        protocol: 'claude',
+        baseUrl: 'https://api.deepseek.com/anthropic',
+        model: 'deepseek-flash',
+        hasApiKey: true
+      }
+    ]
+    fakeApi.settings.activePresetId = 'preset-ds'
+    fakeApi.pickedDirectoryPath = 'E:/SyncDrive/SnipLex'
+
+    const user = userEvent.setup()
+    render(<App role="main" initialTab="settings" />)
+
+    // 1. Edit preset in place without overwriting stored API key
+    await user.click(await screen.findByRole('button', { name: '编辑预设 DeepSeek Flash' }))
+    const modelInput = screen.getByLabelText('模型名称')
+    await user.clear(modelInput)
+    await user.type(modelInput, 'deepseek-chat')
+    await user.click(screen.getByRole('button', { name: '保存预设修改' }))
+
+    expect(fakeApi.settings.presets).toHaveLength(1)
+    expect(fakeApi.settings.presets[0]).toMatchObject({
+      id: 'preset-ds',
+      model: 'deepseek-chat',
+      hasApiKey: true
+    })
+
+    // 2. Pick data directory via native folder picker button
+    await user.click(screen.getByRole('button', { name: '选择文件夹' }))
+    expect(screen.getByLabelText('数据存储目录')).toHaveValue('E:/SyncDrive/SnipLex')
+
+    // 3. Export with date range and scope filters
+    await user.type(screen.getByLabelText('导出开始日期'), '2026-12-01')
+    await user.type(screen.getByLabelText('导出结束日期'), '2026-12-31')
+    await user.click(screen.getByLabelText('包含截图历史'))
+    await user.click(screen.getByRole('button', { name: '导出为 Markdown' }))
+
+    expect(fakeApi.exportCalls[0]).toEqual({
+      format: 'markdown',
+      filter: {
+        onlyFavorited: false,
+        includeHistory: false,
+        includeLexicon: true,
+        fromDate: '2026-12-01T00:00:00.000Z',
+        toDate: '2026-12-31T23:59:59.999Z'
+      }
+    })
+  })
 })

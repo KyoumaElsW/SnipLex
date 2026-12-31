@@ -180,4 +180,95 @@ describe('Phase 4 UI: Streaming Floating Result Card', () => {
     await user.click(screen.getByRole('button', { name: '前往模型设置' }))
     expect(fakeApi.openedMainTabs).toEqual(['settings'])
   })
+
+  it('sanitizes untrusted SVG diagrams on the renderer side before injecting into DOM', () => {
+    render(<App role="floating" />)
+
+    const hostileCard: ResolvedLexiconCard = {
+      ...SAMPLE_CARD,
+      entry: {
+        ...SAMPLE_CARD.entry,
+        svgDiagram:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" class="fixed inset-0" onload="alert(1)">' +
+          '<script>window.__xss = 1</script >' +
+          '<circle cx="60" cy="40" r="20" fill="&#117;rl(https://evil.example/x)" stroke="#4F46E5" />' +
+          '</svg>'
+      }
+    }
+
+    act(() => {
+      fakeApi.emitStreamEvent({
+        type: 'capture_started',
+        recordId: 'rec-xss',
+        captureMode: 'region',
+        startedAt: '2026-12-30T10:00:00.000Z'
+      })
+      fakeApi.emitStreamEvent({
+        type: 'lexicon_card',
+        recordId: 'rec-xss',
+        card: hostileCard
+      })
+    })
+
+    const container = screen.getByTestId('svg-diagram-address')
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.innerHTML).not.toContain('onload')
+    expect(container.innerHTML).not.toContain('evil.example')
+    expect(container.innerHTML).not.toContain('fixed inset-0')
+    expect(container.querySelector('circle')).not.toBeNull()
+  })
+
+  it('defaults floating pin button to pinned (Option A), renders only matchedBranchIndex as current branch, and exposes OS settings button on PERMISSION_DENIED', async () => {
+    const user = userEvent.setup()
+    render(<App role="floating" />)
+
+    // Pin button starts pressed (pinned) and clicking toggles to unpinned
+    const pinBtn = screen.getByRole('button', { name: '取消置顶' })
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'true')
+    await user.click(pinBtn)
+    expect(fakeApi.floatingPinned).toBe(false)
+    expect(screen.getByRole('button', { name: '图钉置顶' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Reused card where branch[1].isCurrent was true from first encounter, but new encounter matches branch[0]
+    const reusedCard: ResolvedLexiconCard = {
+      ...SAMPLE_CARD,
+      contextMeaning: '地址',
+      matchedBranchIndex: 0,
+      reusedFromCache: true
+    }
+
+    act(() => {
+      fakeApi.emitStreamEvent({
+        type: 'capture_started',
+        recordId: 'rec-branch',
+        captureMode: 'region',
+        startedAt: '2026-12-31T10:00:00.000Z'
+      })
+      fakeApi.emitStreamEvent({
+        type: 'lexicon_card',
+        recordId: 'rec-branch',
+        card: reusedCard
+      })
+    })
+
+    // Only ONE branch should display "当前语境", matching index 0
+    expect(screen.getAllByText('当前语境')).toHaveLength(1)
+
+    // PERMISSION_DENIED error exposes direct OS screen recording settings button
+    act(() => {
+      fakeApi.emitStreamEvent({
+        type: 'error',
+        recordId: 'rec-branch',
+        error: {
+          code: 'PERMISSION_DENIED',
+          message: '缺少屏幕录制权限',
+          retryable: true,
+          openSettingsRecommended: true
+        }
+      })
+    })
+
+    await user.click(screen.getByRole('button', { name: '前往系统设置授权' }))
+    expect(fakeApi.openPermissionSettingsCount).toBe(1)
+  })
 })

@@ -25,8 +25,13 @@ import type { DesktopPlatformPort } from '@main/ports/desktop-platform'
 import type { HttpTransportPort } from '@main/ports/http-transport'
 import { DataDirManager } from '@main/storage/data-dir-manager'
 import { exportSnipLexData } from '@main/storage/exporter'
+import { LocalSecretsStore } from '@main/storage/secrets-store'
 import { normalizeLexiconKey } from '@main/storage/normalize-key'
-import type { LexiconItemDraft, StoredPresetRecord } from '@main/storage/sniplex-repository'
+import {
+  mimeTypeFromPath,
+  type LexiconItemDraft,
+  type StoredPresetRecord
+} from '@main/storage/sniplex-repository'
 import {
   AiGatewayError,
   AiProviderGateway,
@@ -63,6 +68,7 @@ export class SnipAnalysisOrchestrator {
   private readonly platform: DesktopPlatformPort
   private readonly gateway: AiProviderGateway
   private readonly dataDirManager: DataDirManager
+  private readonly secretsStore: LocalSecretsStore
   private readonly listeners = new Set<StreamListener>()
   private readonly recentCaptures = new Map<string, PendingCaptureCache>()
   private pendingRegionFrame: { displayId: string; scaleFactor: number; image: CapturedImage } | null =
@@ -76,11 +82,34 @@ export class SnipAnalysisOrchestrator {
     const defaultDataDir = deps.dataDir ?? deps.platform.getDefaultDataDir()
     const bootstrapDir = deps.bootstrapDir ?? join(defaultDataDir, '.bootstrap')
 
+    this.secretsStore = new LocalSecretsStore(bootstrapDir)
     this.dataDirManager = new DataDirManager({
       bootstrapDir,
       defaultDataDir,
       initialDataDir: deps.dataDir
     })
+    this.migrateLegacySecretsFromDb()
+  }
+
+  /**
+   * Losslessly moves any legacy encryptedApiKey stored inside syncable sniplex.db
+   * into the machine-local secrets.json store and scrubs the DB copy.
+   */
+  private migrateLegacySecretsFromDb(): void {
+    const config = this.repo.getAppConfig()
+    let migrated = false
+    for (const preset of config.presets) {
+      if (preset.encryptedApiKey) {
+        if (!this.secretsStore.hasPresetKey(preset.id)) {
+          this.secretsStore.setPresetKey(preset.id, preset.encryptedApiKey)
+        }
+        preset.encryptedApiKey = null
+        migrated = true
+      }
+    }
+    if (migrated) {
+      this.repo.saveAppConfig(config)
+    }
   }
 
   private get repo() {
@@ -113,9 +142,20 @@ export class SnipAnalysisOrchestrator {
     const stored = config.presets.find((p) => p.id === targetId)
     if (!stored) return null
 
-    const apiKey = stored.encryptedApiKey
-      ? await this.platform.decryptSecret(stored.encryptedApiKey)
-      : ''
+    const encryptedKey = this.secretsStore.getPresetKey(stored.id) ?? stored.encryptedApiKey
+    let apiKey = ''
+    if (encryptedKey) {
+      try {
+        apiKey = await this.platform.decryptSecret(encryptedKey)
+      } catch {
+        throw new AiGatewayError({
+          code: 'UNAUTHORIZED',
+          message: `本机无法解密预设「${stored.name}」的 API Key（可能来自跨设备同步或密文损坏），请前往模型设置重新填写。`,
+          retryable: false,
+          openSettingsRecommended: true
+        })
+      }
+    }
 
     return {
       id: stored.id,
@@ -140,9 +180,9 @@ export class SnipAnalysisOrchestrator {
     onImageCaptured?: (displayId: string) => void
   }): Promise<{ recordId: string }> {
     const permission = await this.platform.getScreenPermissionStatus()
-    if (permission === 'denied') {
+    if (permission === 'denied' || permission === 'not-determined') {
       const recordId = randomUUID()
-      options?.onImageCaptured?.('denied')
+      options?.onImageCaptured?.(permission)
       this.emit({
         type: 'capture_started',
         recordId,
@@ -169,6 +209,33 @@ export class SnipAnalysisOrchestrator {
   }
 
   async prepareRegionCapture(): Promise<OverlaySessionPayload> {
+    const permission = await this.platform.getScreenPermissionStatus()
+    if (permission === 'denied' || permission === 'not-determined') {
+      const recordId = randomUUID()
+      this.emit({
+        type: 'capture_started',
+        recordId,
+        captureMode: 'region',
+        startedAt: new Date().toISOString()
+      })
+      this.emit({
+        type: 'error',
+        recordId,
+        error: {
+          code: 'PERMISSION_DENIED',
+          message: '缺少屏幕录制权限，请先在系统设置中授予 SnipLex 屏幕录制权限。',
+          retryable: true,
+          openSettingsRecommended: true
+        }
+      })
+      throw new AiGatewayError({
+        code: 'PERMISSION_DENIED',
+        message: '缺少屏幕录制权限，请先在系统设置中授予 SnipLex 屏幕录制权限。',
+        retryable: true,
+        openSettingsRecommended: true
+      })
+    }
+
     const display = await this.platform.getDisplayAtCursor()
     const captured = await this.platform.captureDisplay(display.id)
     this.pendingRegionFrame = {
@@ -221,7 +288,7 @@ export class SnipAnalysisOrchestrator {
         return this.analyzeCapturedImage(
           {
             bytes,
-            mimeType: existingRecord.imageRelPath.endsWith('.webp') ? 'image/webp' : 'image/png',
+            mimeType: mimeTypeFromPath(existingRecord.imageRelPath),
             width: 0,
             height: 0,
             displayId: 'retry'
@@ -253,7 +320,17 @@ export class SnipAnalysisOrchestrator {
     })
 
     const config = this.repo.getAppConfig()
-    const preset = await this.resolveActivePreset()
+    let preset: ResolvedModelPreset | null
+    try {
+      preset = await this.resolveActivePreset()
+    } catch (error) {
+      this.emit({
+        type: 'error',
+        recordId,
+        error: mapTransportExceptionToError(error)
+      })
+      return { recordId }
+    }
     if (!preset) {
       this.emit({
         type: 'error',
@@ -276,7 +353,8 @@ export class SnipAnalysisOrchestrator {
     let translation = ''
     let sourceText = ''
     let noEnglishReason: string | null = null
-    const cards: ResolvedLexiconCard[] = []
+    const pendingDrafts: LexiconItemDraft[] = []
+    const seenNormalizedKeys = new Set<string>()
     const highlightInputs: Array<{
       term: string
       normalizedKey: string
@@ -318,22 +396,23 @@ export class SnipAnalysisOrchestrator {
           return
         }
         // Prevent duplicate cards within the same capture
-        if (cards.some((existing) => existing.entry.normalizedKey === normalizedKey)) {
+        if (seenNormalizedKeys.has(normalizedKey)) {
           return
         }
+        seenNormalizedKeys.add(normalizedKey)
 
-        const resolvedCard = this.repo.upsertLexiconCard(
-          {
-            ...draft,
-            contextSentence: draft.contextSentence || sourceText
-          },
-          startedAt
-        )
-        cards.push(resolvedCard)
+        const normalizedDraft: LexiconItemDraft = {
+          ...draft,
+          contextSentence: draft.contextSentence || sourceText
+        }
+        pendingDrafts.push(normalizedDraft)
+
+        // Stream a read-only preview immediately without mutating SQLite before stream completion
+        const previewCard = this.repo.previewLexiconCard(normalizedDraft, startedAt)
         highlightInputs.push({
           term: draft.term,
-          normalizedKey: resolvedCard.entry.normalizedKey,
-          category: resolvedCard.entry.category
+          normalizedKey: previewCard.entry.normalizedKey,
+          category: previewCard.entry.category
         })
 
         if (sourceText) {
@@ -349,7 +428,7 @@ export class SnipAnalysisOrchestrator {
         this.emit({
           type: 'lexicon_card',
           recordId,
-          card: resolvedCard
+          card: previewCard
         })
       },
       onNoEnglishText: (reason) => {
@@ -394,7 +473,7 @@ export class SnipAnalysisOrchestrator {
     }
 
     const imageRelPath = this.repo.saveCaptureImage(recordId, image, startedAt)
-    const savedRecord = this.repo.saveCaptureRecord({
+    const savedRecord = this.repo.saveCaptureRecordWithDrafts({
       id: recordId,
       createdAt: startedAt,
       captureMode,
@@ -403,7 +482,7 @@ export class SnipAnalysisOrchestrator {
       translation,
       highlights: latestHighlights,
       modelUsed: `${preset.name} (${preset.model})`,
-      cards
+      drafts: pendingDrafts
     })
 
     this.emit({
@@ -513,6 +592,15 @@ export class SnipAnalysisOrchestrator {
         }
       ])
       this.repo.linkLexiconCardToRecord(recordId, resolvedCard, spans[0])
+      const updatedRecord = this.repo.getCaptureRecordById(recordId)
+      if (updatedRecord) {
+        this.emit({
+          type: 'source_text_done',
+          recordId,
+          sourceText: updatedRecord.sourceText,
+          highlights: updatedRecord.highlights
+        })
+      }
     }
 
     this.emit({
@@ -591,7 +679,14 @@ export class SnipAnalysisOrchestrator {
       // keep stored preference if platform check unavailable
     }
     return {
-      presets: this.repo.toPublicPresets(config.presets),
+      presets: config.presets.map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+        model: preset.model,
+        hasApiKey: this.secretsStore.hasPresetKey(preset.id) || Boolean(preset.encryptedApiKey)
+      })),
       activePresetId: config.activePresetId,
       proxy: { ...config.proxy },
       shortcuts: { ...config.shortcuts },
@@ -609,15 +704,13 @@ export class SnipAnalysisOrchestrator {
     const current = this.repo.getAppConfig()
 
     if (patch.presets) {
-      const existingMap = new Map(current.presets.map((p) => [p.id, p]))
       const nextPresets: StoredPresetRecord[] = []
 
       for (const input of patch.presets) {
         const id = input.id ?? randomUUID()
-        const prev = existingMap.get(id)
-        let encryptedApiKey = prev?.encryptedApiKey ?? null
         if (input.apiKey !== undefined && input.apiKey !== '') {
-          encryptedApiKey = await this.platform.encryptSecret(input.apiKey)
+          const encryptedApiKey = await this.platform.encryptSecret(input.apiKey)
+          this.secretsStore.setPresetKey(id, encryptedApiKey)
         }
         nextPresets.push({
           id,
@@ -625,10 +718,12 @@ export class SnipAnalysisOrchestrator {
           protocol: input.protocol,
           baseUrl: input.baseUrl,
           model: input.model,
-          encryptedApiKey
+          // Never store machine-bound safeStorage ciphertext in syncable SQLite DB
+          encryptedApiKey: null
         })
       }
 
+      this.secretsStore.pruneToPresetIds(new Set(nextPresets.map((p) => p.id)))
       current.presets = nextPresets
       if (current.activePresetId && !nextPresets.some((p) => p.id === current.activePresetId)) {
         current.activePresetId = nextPresets[0]?.id ?? null
@@ -678,7 +773,18 @@ export class SnipAnalysisOrchestrator {
 
   async testConnection(presetId?: string): Promise<ConnectionTestResult> {
     const config = this.repo.getAppConfig()
-    const preset = await this.resolveActivePreset(presetId)
+    let preset: ResolvedModelPreset | null
+    try {
+      preset = await this.resolveActivePreset(presetId)
+    } catch (error) {
+      const info = mapTransportExceptionToError(error)
+      return {
+        ok: false,
+        latencyMs: 0,
+        message: info.message,
+        errorCode: info.code
+      }
+    }
     if (!preset) {
       return {
         ok: false,
@@ -692,7 +798,9 @@ export class SnipAnalysisOrchestrator {
   }
 
   async switchDataDirectory(targetPath: string, migrate: boolean): Promise<{ dataDir: string }> {
-    return this.dataDirManager.switchDataDirectory(targetPath, migrate)
+    const result = this.dataDirManager.switchDataDirectory(targetPath, migrate)
+    this.migrateLegacySecretsFromDb()
+    return result
   }
 
   async getScreenPermissionStatus(): Promise<ScreenPermissionStatus> {

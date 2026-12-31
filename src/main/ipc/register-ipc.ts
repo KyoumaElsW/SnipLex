@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
 import type {
   AppSettingsPatch,
@@ -6,7 +6,9 @@ import type {
   ExportFormat,
   HistoryQuery,
   LexiconQuery,
+  MainTab,
   RegionSelection,
+  ShortcutBindingStatus,
   ShortcutConfig
 } from '@shared/types'
 import type { DesktopPlatformPort } from '@main/ports/desktop-platform'
@@ -14,7 +16,10 @@ import type { SnipAnalysisOrchestrator } from '@main/orchestrator/snip-analysis-
 import type { WindowManager } from '@main/windows/window-manager'
 
 export interface RegisterIpcHooks {
-  onShortcutsUpdated?: (shortcuts: ShortcutConfig) => Promise<void> | void
+  onShortcutsUpdated?: (shortcuts: ShortcutConfig) => Promise<ShortcutBindingStatus | void> | ShortcutBindingStatus | void
+  getShortcutStatus?: () => ShortcutBindingStatus | undefined
+  onTriggerFullscreen?: () => Promise<{ recordId: string }>
+  onStartRegion?: () => Promise<void>
 }
 
 export function registerIpcHandlers(
@@ -33,6 +38,9 @@ export function registerIpcHandlers(
   ipcMain.on(IPC_CHANNELS.STREAM_SUBSCRIBER_READY, onSubscriberReady)
 
   ipcMain.handle(IPC_CHANNELS.TRIGGER_FULLSCREEN_CAPTURE, async () => {
+    if (hooks?.onTriggerFullscreen) {
+      return hooks.onTriggerFullscreen()
+    }
     windows.closeFloatingWindow()
     const display = await platform.getDisplayAtCursor()
     return orchestrator.triggerFullscreenCapture({
@@ -43,6 +51,10 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(IPC_CHANNELS.START_REGION_CAPTURE, async () => {
+    if (hooks?.onStartRegion) {
+      await hooks.onStartRegion()
+      return
+    }
     windows.closeFloatingWindow()
     const payload = await orchestrator.prepareRegionCapture()
     windows.openOverlayWindow(payload)
@@ -107,29 +119,40 @@ export function registerIpcHandlers(
       orchestrator.exportData(format, filter)
   )
 
-  ipcMain.handle(IPC_CHANNELS.GET_SETTINGS, () => orchestrator.getSettings())
+  ipcMain.handle(IPC_CHANNELS.GET_SETTINGS, async () => {
+    const settings = await orchestrator.getSettings()
+    return {
+      ...settings,
+      shortcutStatus: hooks?.getShortcutStatus?.()
+    }
+  })
 
   ipcMain.handle(IPC_CHANNELS.UPDATE_SETTINGS, async (_event, patch: AppSettingsPatch) => {
     const updated = await orchestrator.updateSettings(patch)
+    let shortcutStatus = hooks?.getShortcutStatus?.()
     if (patch.shortcuts && hooks?.onShortcutsUpdated) {
-      await hooks.onShortcutsUpdated(updated.shortcuts)
+      const applied = await hooks.onShortcutsUpdated(updated.shortcuts)
+      if (applied) {
+        shortcutStatus = applied
+      }
     }
+    const withStatus = { ...updated, shortcutStatus }
     if (
       patch.floatingAutoHideOnBlur !== undefined ||
       patch.floatingSize !== undefined ||
       patch.floatingPosition !== undefined
     ) {
       windows.configureFloatingPreferences({
-        floatingSize: updated.floatingSize,
-        floatingPosition: updated.floatingPosition,
-        floatingAutoHideOnBlur: updated.floatingAutoHideOnBlur
+        floatingSize: withStatus.floatingSize,
+        floatingPosition: withStatus.floatingPosition,
+        floatingAutoHideOnBlur: withStatus.floatingAutoHideOnBlur
       })
     }
     if (patch.theme) {
-      windows.syncTheme(updated.theme)
+      windows.syncTheme(withStatus.theme)
     }
-    windows.broadcastSettingsUpdated(updated)
-    return updated
+    windows.broadcastSettingsUpdated(withStatus)
+    return withStatus
   })
 
   ipcMain.handle(IPC_CHANNELS.TEST_CONNECTION, (_event, presetId?: string) =>
@@ -141,6 +164,19 @@ export function registerIpcHandlers(
     (_event, targetPath: string, migrate: boolean) =>
       orchestrator.switchDataDirectory(targetPath, migrate)
   )
+
+  ipcMain.handle(IPC_CHANNELS.PICK_DATA_DIRECTORY, async () => {
+    const current = await orchestrator.getSettings()
+    const result = await dialog.showOpenDialog({
+      title: '选择 SnipLex 数据存储目录',
+      defaultPath: current.dataDir,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    return result.filePaths[0]
+  })
 
   ipcMain.handle(IPC_CHANNELS.GET_SCREEN_PERMISSION, () =>
     orchestrator.getScreenPermissionStatus()
@@ -158,12 +194,9 @@ export function registerIpcHandlers(
     windows.closeFloatingWindow()
   })
 
-  ipcMain.handle(
-    IPC_CHANNELS.OPEN_MAIN_WINDOW,
-    (_event, initialTab?: 'history' | 'lexicon' | 'settings') => {
-      windows.openMainWindow(initialTab)
-    }
-  )
+  ipcMain.handle(IPC_CHANNELS.OPEN_MAIN_WINDOW, (_event, initialTab?: MainTab) => {
+    windows.openMainWindow(initialTab)
+  })
 
   return () => {
     unsubscribeStream()

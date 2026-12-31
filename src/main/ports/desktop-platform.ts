@@ -3,14 +3,11 @@ import type {
   DisplayInfo,
   Point,
   Rect,
-  ScreenPermissionStatus
+  ScreenPermissionStatus,
+  ShortcutRegistrationResult
 } from '@shared/types'
 
-export interface ShortcutRegistrationResult {
-  accelerator: string
-  registered: boolean
-  conflictReason?: string
-}
+export type { ShortcutRegistrationResult }
 
 /**
  * Testing Seam #1a — Desktop Platform Port

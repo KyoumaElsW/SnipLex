@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -93,5 +94,34 @@ describe('Phase 3 UI: PixPin-style Region Selection Overlay', () => {
 
     fireEvent.contextMenu(canvas)
     expect(fakeApi.regionCancelledCount).toBe(1)
+  })
+
+  it('submits region capture only once under React StrictMode and supports dragging full selection edges', async () => {
+    const user = userEvent.setup()
+    render(
+      <StrictMode>
+        <App role="overlay" />
+      </StrictMode>
+    )
+    emitRetinaOverlaySession()
+
+    const canvas = screen.getByTestId('overlay-canvas')
+    fireEvent.mouseDown(canvas, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 200 })
+    fireEvent.mouseUp(window)
+
+    // Drag the full east edge strip by +40px
+    const eastEdge = screen.getByTestId('edge-e')
+    fireEvent.mouseDown(eastEdge, { button: 0, clientX: 300, clientY: 150 })
+    fireEvent.mouseMove(window, { clientX: 340, clientY: 150 })
+    fireEvent.mouseUp(window)
+
+    await user.keyboard('{Enter}')
+    expect(fakeApi.submittedRegions).toEqual([
+      {
+        displayId: 'retina-display',
+        region: { x: 100, y: 100, width: 240, height: 100 }
+      }
+    ])
   })
 })

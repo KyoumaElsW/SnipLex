@@ -1,11 +1,11 @@
-import type { WindowRole } from '@shared/types'
+import type { MainTab, WindowRole } from '@shared/types'
 import { MainView } from '@renderer/views/main/MainView'
 import { FloatingView } from '@renderer/views/floating/FloatingView'
 import { OverlayView } from '@renderer/views/overlay/OverlayView'
 
 export interface AppProps {
   role?: WindowRole
-  initialTab?: 'history' | 'lexicon' | 'settings'
+  initialTab?: MainTab
 }
 
 function resolveRoleFromLocation(): WindowRole {
@@ -17,7 +17,7 @@ function resolveRoleFromLocation(): WindowRole {
   return 'main'
 }
 
-function resolveTabFromLocation(): 'history' | 'lexicon' | 'settings' {
+function resolveTabFromLocation(): MainTab {
   const params = new URLSearchParams(window.location.search)
   const tab = params.get('tab')
   if (tab === 'history' || tab === 'lexicon' || tab === 'settings') {

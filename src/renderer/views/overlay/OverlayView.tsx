@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import type { OverlaySessionPayload } from '@shared/types'
 import { getSnipLexApi } from '@renderer/api/sniplex-client'
@@ -13,6 +13,13 @@ import {
   type OverlaySelectionState,
   type ResizeHandle
 } from './selection-machine'
+
+const EDGE_STRIPS: Array<{ id: 'n' | 'e' | 's' | 'w'; cursor: string; style: React.CSSProperties }> = [
+  { id: 'n', cursor: 'ns-resize', style: { top: -4, left: 6, right: 6, height: 8 } },
+  { id: 's', cursor: 'ns-resize', style: { bottom: -4, left: 6, right: 6, height: 8 } },
+  { id: 'e', cursor: 'ew-resize', style: { right: -4, top: 6, bottom: 6, width: 8 } },
+  { id: 'w', cursor: 'ew-resize', style: { left: -4, top: 6, bottom: 6, width: 8 } }
+]
 
 const HANDLES: Array<{ id: Exclude<ResizeHandle, 'move'>; cursor: string; style: React.CSSProperties }> = [
   { id: 'nw', cursor: 'nwse-resize', style: { top: -5, left: -5 } },
@@ -33,37 +40,42 @@ export function OverlayView() {
       height: window.innerHeight || 1080
     })
   )
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   useEffect(() => {
     const api = getSnipLexApi()
     return api.onOverlaySession((payload) => {
       setSession(payload)
-      setState(
-        createInitialSelectionState({
-          width: payload.display.bounds.width,
-          height: payload.display.bounds.height
-        })
-      )
+      const next = createInitialSelectionState({
+        width: payload.display.bounds.width,
+        height: payload.display.bounds.height
+      })
+      stateRef.current = next
+      setState(next)
     })
   }, [])
 
   const handleCancel = useCallback(() => {
-    setState((prev) => cancelSelection(prev))
+    const next = cancelSelection(stateRef.current)
+    stateRef.current = next
+    setState(next)
     void getSnipLexApi().cancelRegionCapture()
   }, [])
 
   const handleConfirm = useCallback(() => {
-    setState((prev) => {
-      const next = confirmSelection(prev)
-      if (next.phase === 'confirmed' && next.selection) {
-        const displayId = session?.display.id ?? 'primary'
-        void getSnipLexApi().submitRegionCapture({
-          displayId,
-          region: next.selection
-        })
-      }
-      return next
-    })
+    const prev = stateRef.current
+    const next = confirmSelection(prev)
+    if (next === prev) return
+    stateRef.current = next
+    setState(next)
+    if (next.phase === 'confirmed' && next.selection) {
+      const displayId = session?.display.id ?? 'primary'
+      void getSnipLexApi().submitRegionCapture({
+        displayId,
+        region: next.selection
+      })
+    }
   }, [session])
 
   useEffect(() => {
@@ -169,7 +181,27 @@ export function OverlayView() {
             {Math.round(selection.width * scaleFactor)} × {Math.round(selection.height * scaleFactor)}
           </div>
 
-          {/* 8 PixPin-style resize handles in adjusting state */}
+          {/* 4 draggable full-length edge strips + 8 PixPin-style corner/midpoint handles */}
+          {state.phase === 'adjusting' &&
+            EDGE_STRIPS.map((edge) => (
+              <div
+                key={`edge-${edge.id}`}
+                data-testid={`edge-${edge.id}`}
+                style={{ ...edge.style, cursor: edge.cursor }}
+                className="absolute"
+                onMouseDown={(event) => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  setState((prev) =>
+                    startHandleAdjustment(prev, edge.id, {
+                      x: event.clientX,
+                      y: event.clientY
+                    })
+                  )
+                }}
+              />
+            ))}
+
           {state.phase === 'adjusting' &&
             HANDLES.map((handle) => (
               <div

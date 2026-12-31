@@ -454,4 +454,258 @@ describe('Phase 2: AI Gateway (Gemini / OpenAI / Claude), Stream Parser, SVG San
   it('rejects non-SVG output in sanitizeSvg', () => {
     expect(() => sanitizeSvg('<html><body>not svg</body></html>')).toThrow()
   })
+
+  it('strips HTML entity obfuscated URLs, whitespace closing script tags, and class attributes in sanitizeSvg', () => {
+    const hostile =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" class="fixed inset-0 z-50">' +
+      '<script>alert(1)</script >' +
+      '<scr<script>ipt>alert(2)</script>' +
+      '<rect x="0" y="0" width="50" height="50" fill="&#117;rl(https://evil.example/a)" class="bg-red-500" />' +
+      '<circle cx="100" cy="50" r="20" fill="&#x6a;avascript:alert(3)" stroke="#4F46E5" />' +
+      '</svg>'
+
+    const cleaned = sanitizeSvg(hostile)
+    expect(cleaned).not.toContain('alert(')
+    expect(cleaned).not.toContain('script')
+    expect(cleaned).not.toContain('evil.example')
+    expect(cleaned).not.toContain('javascript:')
+    expect(cleaned).not.toContain('class=')
+    expect(cleaned).toContain('stroke="#4F46E5"')
+  })
+
+  it('stores encrypted API keys only in bootstrapDir secrets.json, migrates legacy DB keys losslessly, and handles decrypt failures gracefully', async () => {
+    const bootstrapDir = makeTempDir()
+    const dataDir = makeTempDir()
+    const platform = new FakeDesktopPlatform({ defaultDataDir: dataDir })
+    const httpTransport = new FakeHttpTransport()
+
+    // 1. Seed a legacy DB with encryptedApiKey inside sniplex.db app_meta
+    const { SnipLexRepository } = await import('@main/storage/sniplex-repository')
+    const legacyRepo = new SnipLexRepository(dataDir)
+    const legacyCiphertext = await platform.encryptSecret('legacy-secret-999')
+    const cfg = legacyRepo.getAppConfig()
+    cfg.presets = [
+      {
+        id: 'legacy-1',
+        name: 'Legacy DeepSeek',
+        protocol: 'claude',
+        baseUrl: 'https://api.example.com/anthropic',
+        model: 'demo-model',
+        encryptedApiKey: legacyCiphertext
+      }
+    ]
+    cfg.activePresetId = 'legacy-1'
+    legacyRepo.saveAppConfig(cfg)
+    legacyRepo.checkpointAndClose()
+
+    // 2. Open orchestrator -> should losslessly migrate legacy key into bootstrapDir/secrets.json & scrub DB
+    httpTransport.enqueueResponse({
+      status: 200,
+      chunks: wrapTextAsProtocolSse('claude', ['OK'])
+    })
+
+    const orchestrator = new SnipAnalysisOrchestrator({
+      platform,
+      httpTransport,
+      bootstrapDir,
+      dataDir
+    })
+    openOrchestrators.push(orchestrator)
+
+    const settings = await orchestrator.getSettings()
+    expect(settings.presets[0].hasApiKey).toBe(true)
+
+    const testRes = await orchestrator.testConnection('legacy-1')
+    expect(testRes.ok).toBe(true)
+    expect(httpTransport.requests[0].headers['x-api-key']).toBe('legacy-secret-999')
+
+    const { readFileSync } = await import('node:fs')
+    const secretsFile = readFileSync(join(bootstrapDir, 'secrets.json'), 'utf8')
+    expect(secretsFile).toContain(legacyCiphertext)
+
+    // Verify sniplex.db no longer holds encryptedApiKey after migration
+    const verifyRepo = new SnipLexRepository(dataDir)
+    try {
+      expect(verifyRepo.getAppConfig().presets[0].encryptedApiKey).toBeNull()
+    } finally {
+      verifyRepo.checkpointAndClose()
+    }
+
+    // 3. Corrupt the secret ciphertext in secrets.json -> capture & testConnection fail cleanly (no crash)
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(
+      join(bootstrapDir, 'secrets.json'),
+      JSON.stringify({ presets: { 'legacy-1': 'corrupted-ciphertext' } }),
+      'utf8'
+    )
+
+    const brokenTest = await orchestrator.testConnection('legacy-1')
+    expect(brokenTest.ok).toBe(false)
+    expect(brokenTest.errorCode).toBe('UNAUTHORIZED')
+
+    const errorEvents: SnipStreamEvent[] = []
+    orchestrator.onStreamEvent((e) => errorEvents.push(e))
+    await orchestrator.triggerFullscreenCapture()
+    expect(errorEvents.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      error: {
+        code: 'UNAUTHORIZED',
+        openSettingsRecommended: true
+      }
+    })
+  })
+
+  it('does not write orphaned lexicon entries or inflate encounterCount when stream disconnects mid-way', async () => {
+    const platform = new FakeDesktopPlatform({ defaultDataDir: makeTempDir() })
+    const httpTransport = new FakeHttpTransport()
+
+    // Emit 1 complete lexicon card, then fail mid-stream before <<<END>>>
+    httpTransport.enqueueResponse({
+      status: 200,
+      chunks: wrapTextAsProtocolSse('openai-compatible', [
+        '<<<TRANSLATION>>>\n部分译文\n<<<SOURCE_TEXT>>>\nWe must address the bottleneck.\n<<<LEXICON_ITEM>>>\n' +
+          JSON.stringify({
+            term: 'address',
+            lemma: 'address',
+            category: 'polysemy',
+            contextMeaning: '着手解决',
+            contextSentence: 'We must address the bottleneck.',
+            coreImage: '把箭头对准靶心',
+            etymologyAnchor: '拉丁语朝向+笔直。',
+            meaningBranches: [
+              {
+                meaning: '着手解决',
+                bridgeFromImage: '直指难题',
+                example: 'Address the bottleneck.',
+                isCurrent: true
+              }
+            ]
+          }) +
+          '\n<<<LEXICON_ITEM>>>\n',
+        '{"truncated'
+      ]),
+      errorAfterChunkIndex: 0,
+      errorToThrow: new Error('ECONNRESET')
+    })
+
+    const orchestrator = new SnipAnalysisOrchestrator({ platform, httpTransport })
+    openOrchestrators.push(orchestrator)
+    await orchestrator.updateSettings({
+      presets: [
+        {
+          id: 'p1',
+          name: 'OpenAI',
+          protocol: 'openai-compatible',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1',
+          apiKey: 'sk-test'
+        }
+      ],
+      activePresetId: 'p1'
+    })
+
+    const events: SnipStreamEvent[] = []
+    orchestrator.onStreamEvent((e) => events.push(e))
+    await orchestrator.triggerFullscreenCapture()
+
+    // Real-time card was still streamed to UI, and stream error was emitted
+    expect(events.some((e) => e.type === 'lexicon_card')).toBe(true)
+    expect(events.some((e) => e.type === 'error')).toBe(true)
+
+    // SQLite must remain completely clean (no orphaned lexicon entry, no partial record)
+    expect(await orchestrator.queryLexicon()).toHaveLength(0)
+    expect(await orchestrator.queryHistory()).toHaveLength(0)
+  })
+
+  it('preserves image/jpeg MIME type when retrying a persisted JPEG capture from disk', async () => {
+    const dataDir = makeTempDir()
+    const bootstrapDir = makeTempDir()
+    const platform = new FakeDesktopPlatform({ defaultDataDir: dataDir })
+    // Override captureDisplay to produce JPEG bytes
+    platform.captureDisplay = async (displayId: string) => ({
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      mimeType: 'image/jpeg',
+      width: 1920,
+      height: 1080,
+      displayId
+    })
+
+    const httpTransport1 = new FakeHttpTransport()
+    httpTransport1.enqueueResponse({
+      status: 200,
+      chunks: wrapTextAsProtocolSse('claude', SAMPLE_PROTOCOL_PIECES)
+    })
+
+    const orch1 = new SnipAnalysisOrchestrator({ platform, httpTransport: httpTransport1, bootstrapDir, dataDir })
+    openOrchestrators.push(orch1)
+    await orch1.updateSettings({
+      presets: [
+        {
+          id: 'p-claude',
+          name: 'Claude',
+          protocol: 'claude',
+          baseUrl: 'https://api.anthropic.com',
+          model: 'claude-sonnet-4-5',
+          apiKey: 'sk-ant'
+        }
+      ],
+      activePresetId: 'p-claude'
+    })
+    const { recordId } = await orch1.triggerFullscreenCapture()
+    orch1.close()
+
+    // Fresh orchestrator -> memory cache is empty, retryCapture must read .jpg from disk with image/jpeg
+    const httpTransport2 = new FakeHttpTransport()
+    httpTransport2.enqueueResponse({
+      status: 200,
+      chunks: wrapTextAsProtocolSse('claude', SAMPLE_PROTOCOL_PIECES)
+    })
+    const orch2 = new SnipAnalysisOrchestrator({ platform, httpTransport: httpTransport2, bootstrapDir, dataDir })
+    openOrchestrators.push(orch2)
+    await orch2.retryCapture(recordId)
+
+    const body = JSON.parse(httpTransport2.requests[0].body ?? '{}') as {
+      messages: Array<{ content: Array<{ type: string; source?: { media_type: string } }> }>
+    }
+    const imgBlock = body.messages[0].content.find((c) => c.type === 'image')
+    expect(imgBlock?.source?.media_type).toBe('image/jpeg')
+  })
+
+  it('fails testConnection when HTTP 200 returns empty or non-SSE HTML body, and blocks capture when screen permission is not-determined', async () => {
+    const platform = new FakeDesktopPlatform({ defaultDataDir: makeTempDir() })
+    const httpTransport = new FakeHttpTransport()
+    httpTransport.enqueueResponse({
+      status: 200,
+      chunks: ['<html><body>Captive portal login</body></html>']
+    })
+
+    const orchestrator = new SnipAnalysisOrchestrator({ platform, httpTransport })
+    openOrchestrators.push(orchestrator)
+    await orchestrator.updateSettings({
+      presets: [
+        {
+          id: 'p1',
+          name: 'OpenAI',
+          protocol: 'openai-compatible',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1',
+          apiKey: 'sk-test'
+        }
+      ],
+      activePresetId: 'p1'
+    })
+
+    const testRes = await orchestrator.testConnection('p1')
+    expect(testRes.ok).toBe(false)
+
+    // macOS not-determined screen permission should emit PERMISSION_DENIED rather than proceeding
+    platform.permissionStatus = 'not-determined'
+    const events: SnipStreamEvent[] = []
+    orchestrator.onStreamEvent((e) => events.push(e))
+    await orchestrator.triggerFullscreenCapture()
+    expect(events.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      error: { code: 'PERMISSION_DENIED', openSettingsRecommended: true }
+    })
+  })
 })

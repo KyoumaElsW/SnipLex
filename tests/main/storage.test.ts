@@ -348,4 +348,40 @@ describe('Phase 1: Local SQLite (WAL + FTS5), Image Store, Migration & Export', 
       repo.checkpointAndClose()
     }
   })
+
+  it('rolls back and reopens original repository if switchDataDirectory fails mid-operation', async () => {
+    const bootstrapDir = makeTempDir('sniplex-boot-rb-')
+    const initialDir = makeTempDir('sniplex-data-rb-')
+    const blockingFile = join(makeTempDir('sniplex-block-'), 'not-a-dir')
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(blockingFile, 'blocker', 'utf8')
+
+    const manager = new DataDirManager({
+      bootstrapDir,
+      defaultDataDir: initialDir
+    })
+
+    try {
+      manager.getRepository().upsertLexiconCard(
+        {
+          term: 'yield',
+          category: 'polysemy',
+          contextMeaning: '产出',
+          coreImage: '弯腰交出成果',
+          etymologyAnchor: '古英语交付。',
+          meaningBranches: [],
+          contextSentence: 'It yields results.'
+        },
+        '2026-12-20T09:00:00.000Z'
+      )
+
+      expect(() => manager.switchDataDirectory(blockingFile, true)).toThrow()
+
+      // Original repository must still be open and readable!
+      expect(manager.getCurrentDataDir()).toBe(initialDir)
+      expect(manager.getRepository().queryLexicon()).toHaveLength(1)
+    } finally {
+      manager.close()
+    }
+  })
 })

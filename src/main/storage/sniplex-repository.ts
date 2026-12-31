@@ -152,8 +152,8 @@ function rowToLexiconEntry(row: LexiconEntryRow): LexiconEntry {
   }
 }
 
-function mimeFromExt(ext: string): string {
-  switch (ext.toLowerCase()) {
+export function mimeTypeFromPath(filePath: string): CapturedImage['mimeType'] {
+  switch (extname(filePath).toLowerCase()) {
     case '.webp':
       return 'image/webp'
     case '.jpg':
@@ -322,7 +322,7 @@ export class SnipLexRepository {
   readCaptureImageDataUrl(imageRelPath: string): string | undefined {
     const bytes = this.readCaptureImageBytes(imageRelPath)
     if (!bytes) return undefined
-    const mime = mimeFromExt(extname(imageRelPath))
+    const mime = mimeTypeFromPath(imageRelPath)
     return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
   }
 
@@ -345,6 +345,72 @@ export class SnipLexRepository {
       .prepare('SELECT normalized_key FROM lexicon_entries WHERE is_ignored = 1 ORDER BY normalized_key ASC')
       .all() as Array<{ normalized_key: string }>
     return rows.map((r) => r.normalized_key)
+  }
+
+  /**
+   * Read-only preview of a streamed lexicon card without mutating SQLite.
+   * Reuses any existing entry's coreImage, etymologyAnchor, meaningBranches, and SVG.
+   */
+  previewLexiconCard(draft: LexiconItemDraft, seenAtIso: string): ResolvedLexiconCard {
+    const normalizedKey = normalizeLexiconKey(draft.lemma || draft.term)
+    const matchedBranchIndex = Math.max(
+      0,
+      draft.meaningBranches.findIndex((b) => b.isCurrent)
+    )
+
+    const existing = this.findLexiconByNormalizedKey(normalizedKey)
+    if (existing) {
+      const existingMatchedIndex = findBestBranchIndex(
+        existing.meaningBranches,
+        draft.contextMeaning,
+        matchedBranchIndex
+      )
+      return {
+        entry: {
+          ...existing,
+          lastSeenAt: seenAtIso,
+          encounterCount: existing.encounterCount + 1
+        },
+        contextMeaning: draft.contextMeaning,
+        matchedBranchIndex: existingMatchedIndex,
+        contextSentence: draft.contextSentence,
+        reusedFromCache: true
+      }
+    }
+
+    const branches =
+      draft.meaningBranches.length > 0
+        ? draft.meaningBranches
+        : [
+            {
+              meaning: draft.contextMeaning,
+              bridgeFromImage: draft.coreImage,
+              example: draft.contextSentence,
+              isCurrent: true
+            }
+          ]
+
+    return {
+      entry: {
+        id: `pending-${normalizedKey}`,
+        normalizedKey,
+        displayTerm: draft.term.trim(),
+        category: draft.category,
+        coreImage: draft.coreImage,
+        etymologyAnchor: draft.etymologyAnchor,
+        meaningBranches: branches,
+        svgDiagram: null,
+        isFavorited: false,
+        isIgnored: false,
+        firstSeenAt: seenAtIso,
+        lastSeenAt: seenAtIso,
+        encounterCount: 1
+      },
+      contextMeaning: draft.contextMeaning,
+      matchedBranchIndex: Math.min(matchedBranchIndex, branches.length - 1),
+      contextSentence: draft.contextSentence,
+      reusedFromCache: false
+    }
   }
 
   /**
@@ -450,63 +516,86 @@ export class SnipLexRepository {
     }
   }
 
-  saveCaptureRecord(input: SaveCaptureInput): CaptureRecord {
+  saveCaptureRecordWithDrafts(
+    input: Omit<SaveCaptureInput, 'cards'> & { drafts: LexiconItemDraft[] }
+  ): CaptureRecord {
     return this.runInTransaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO capture_records (
-            id, created_at, capture_mode, image_rel_path,
-            source_text, translation, highlights_json, model_used
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          input.id,
-          input.createdAt,
-          input.captureMode,
-          input.imageRelPath,
-          input.sourceText,
-          input.translation,
-          JSON.stringify(input.highlights),
-          input.modelUsed
-        )
-
-      this.db
-        .prepare(
-          `INSERT INTO capture_records_fts (record_id, source_text, translation)
-           VALUES (?, ?, ?)`
-        )
-        .run(input.id, input.sourceText, input.translation)
-
-      const insertLink = this.db.prepare(
-        `INSERT OR REPLACE INTO record_lexicon_links (
-          record_id, entry_id, context_meaning, matched_branch_index, context_sentence, sort_order
-        ) VALUES (?, ?, ?, ?, ?, ?)`
+      const resolvedCards = input.drafts.map((draft) =>
+        this.upsertLexiconCard(draft, input.createdAt)
       )
-
-      input.cards.forEach((card, index) => {
-        insertLink.run(
-          input.id,
-          card.entry.id,
-          card.contextMeaning,
-          card.matchedBranchIndex,
-          card.contextSentence,
-          index
-        )
-      })
-
-      return {
+      return this.insertCaptureRecordWithinTransaction({
         id: input.id,
         createdAt: input.createdAt,
         captureMode: input.captureMode,
         imageRelPath: input.imageRelPath,
-        imageDataUrl: this.readCaptureImageDataUrl(input.imageRelPath),
         sourceText: input.sourceText,
         translation: input.translation,
         highlights: input.highlights,
         modelUsed: input.modelUsed,
-        cards: input.cards
-      }
+        cards: resolvedCards
+      })
     })
+  }
+
+  saveCaptureRecord(input: SaveCaptureInput): CaptureRecord {
+    return this.runInTransaction(() => this.insertCaptureRecordWithinTransaction(input))
+  }
+
+  private insertCaptureRecordWithinTransaction(input: SaveCaptureInput): CaptureRecord {
+    this.db
+      .prepare(
+        `INSERT INTO capture_records (
+          id, created_at, capture_mode, image_rel_path,
+          source_text, translation, highlights_json, model_used
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.id,
+        input.createdAt,
+        input.captureMode,
+        input.imageRelPath,
+        input.sourceText,
+        input.translation,
+        JSON.stringify(input.highlights),
+        input.modelUsed
+      )
+
+    this.db
+      .prepare(
+        `INSERT INTO capture_records_fts (record_id, source_text, translation)
+         VALUES (?, ?, ?)`
+      )
+      .run(input.id, input.sourceText, input.translation)
+
+    const insertLink = this.db.prepare(
+      `INSERT OR REPLACE INTO record_lexicon_links (
+        record_id, entry_id, context_meaning, matched_branch_index, context_sentence, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    )
+
+    input.cards.forEach((card, index) => {
+      insertLink.run(
+        input.id,
+        card.entry.id,
+        card.contextMeaning,
+        card.matchedBranchIndex,
+        card.contextSentence,
+        index
+      )
+    })
+
+    return {
+      id: input.id,
+      createdAt: input.createdAt,
+      captureMode: input.captureMode,
+      imageRelPath: input.imageRelPath,
+      imageDataUrl: this.readCaptureImageDataUrl(input.imageRelPath),
+      sourceText: input.sourceText,
+      translation: input.translation,
+      highlights: input.highlights,
+      modelUsed: input.modelUsed,
+      cards: input.cards
+    }
   }
 
   linkLexiconCardToRecord(
@@ -564,7 +653,7 @@ export class SnipLexRepository {
     return this.hydrateCaptureRecords([row])[0] ?? null
   }
 
-  queryHistory(query: HistoryQuery = {}): CaptureRecord[] {
+  queryHistory(query: HistoryQuery & { includeImageDataUrl?: boolean } = {}): CaptureRecord[] {
     const limit = query.limit ?? 100
     const offset = query.offset ?? 0
     const search = query.search?.trim()
@@ -615,10 +704,13 @@ export class SnipLexRepository {
         .all(limit, offset) as unknown as CaptureRecordRow[]
     }
 
-    return this.hydrateCaptureRecords(rows)
+    return this.hydrateCaptureRecords(rows, query.includeImageDataUrl ?? true)
   }
 
-  private hydrateCaptureRecords(rows: CaptureRecordRow[]): CaptureRecord[] {
+  private hydrateCaptureRecords(
+    rows: CaptureRecordRow[],
+    includeImageDataUrl = true
+  ): CaptureRecord[] {
     if (rows.length === 0) return []
     const ids = rows.map((r) => r.id)
     const placeholders = ids.map(() => '?').join(', ')
@@ -653,7 +745,7 @@ export class SnipLexRepository {
       createdAt: row.created_at,
       captureMode: row.capture_mode as CaptureMode,
       imageRelPath: row.image_rel_path,
-      imageDataUrl: this.readCaptureImageDataUrl(row.image_rel_path),
+      imageDataUrl: includeImageDataUrl ? this.readCaptureImageDataUrl(row.image_rel_path) : undefined,
       sourceText: row.source_text,
       translation: row.translation,
       highlights: JSON.parse(row.highlights_json) as HighlightSpan[],
